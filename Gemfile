@@ -4,6 +4,13 @@ source "https://rubygems.org"
 
 gem "bigdecimal", ENV.fetch("BIGDECIMAL_VERSION", "~> 4.0")
 
+# Optional native RLP backend (eth-native, CRuby 4.0 only); enable with
+# `bundle config set --local with native_rlp`. The default backend stays
+# pure Ruby and eth-native is not added to the gemspec.
+group :native_rlp do
+  gem "eth-native", path: "../eth-native"
+end
+
 group :test, :development do
   gem "bundler", ">= 2.4"
   gem "pry", "~> 0.15"
