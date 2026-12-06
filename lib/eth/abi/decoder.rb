@@ -32,44 +32,59 @@ module Eth
       # @raise [DecodingError] if decoding fails for type.
       def type(type, arg)
         if %w(string bytes).include?(type.base_type) and type.sub_type.empty? and type.dimensions.empty?
+          raise DecodingError, "Not enough data for string/bytes length" if arg.nil? || arg.bytesize < 32
           l = Util.deserialize_big_endian_to_int arg[0, 32]
-          data = arg[32..-1]
-          raise DecodingError, "Wrong data size for string/bytes object" unless data.size == Util.ceil32(l)
+          data = arg[32..-1] || ""
 
-          # decoded strings and bytes
-          data[0, l]
+          # the payload must hold the declared length plus its zero padding;
+          # trailing data beyond this object is ignored like ethers does
+          raise DecodingError, "Wrong data size for string/bytes object" if data.bytesize < Util.ceil32(l)
+
+          # decoded strings and bytes; `string` is tagged UTF-8 like the
+          # ABI spec assumes, `bytes` stays binary so arbitrary payloads
+          # keep comparing equal
+          if type.base_type == "string"
+            data[0, l].force_encoding(Encoding::UTF_8)
+          else
+            data[0, l].b
+          end
         elsif type.base_type == "tuple" && type.dimensions.empty?
           offset = 0
           result = []
           raise DecodingError, "Cannot decode tuples without known components" if type.components.nil?
+          if type.components.empty?
+            # the empty tuple `()` encodes as zero bytes and decodes to `[]`
+            return []
+          end
+          raise DecodingError, "Not enough data for tuple" if arg.nil?
 
           head_offset = 0
           dynamic_offsets = []
           type.components.each_with_index do |component, index|
             if component.dynamic?
-              raise DecodingError, "Offset out of bounds" if head_offset + 32 > arg.size
+              raise DecodingError, "Offset out of bounds" if head_offset + 32 > arg.bytesize
               pointer = Util.deserialize_big_endian_to_int arg[head_offset, 32]
               dynamic_offsets << [index, pointer]
               head_offset += 32
             else
               size = component.size
-              raise DecodingError, "Offset out of bounds" if head_offset + size > arg.size
+              raise DecodingError, "Offset out of bounds" if head_offset + size > arg.bytesize
               head_offset += size
             end
           end
 
-          dynamic_ranges = tuple_dynamic_ranges(dynamic_offsets, arg.size, head_offset)
+          dynamic_ranges = tuple_dynamic_ranges(dynamic_offsets, arg.bytesize, head_offset)
 
           type.components.each_with_index do |component, index|
             if component.dynamic?
               pointer, next_offset = dynamic_ranges[index]
-              raise DecodingError, "Offset out of bounds" if pointer > arg.size || next_offset > arg.size
+              raise DecodingError, "Offset out of bounds" if pointer > arg.bytesize || next_offset > arg.bytesize
               raise DecodingError, "Offset out of bounds" if next_offset < pointer
               result << type(component, arg[pointer, next_offset - pointer])
               offset += 32
             else
               size = component.size
-              raise DecodingError, "Offset out of bounds" if offset + size > arg.size
+              raise DecodingError, "Offset out of bounds" if offset + size > arg.bytesize
               result << type(component, arg[offset, size])
               offset += size
             end
@@ -80,20 +95,23 @@ module Eth
           nested_sub = type.nested_sub
 
           if nested_sub.dynamic?
-            raise DecodingError, "Wrong data size for dynamic array" unless arg.size >= 32 + 32 * l
+            raise DecodingError, "Wrong data size for dynamic array" unless arg.bytesize >= 32 + 32 * l
             offsets = (0...l).map do |i|
               off = Util.deserialize_big_endian_to_int arg[32 + 32 * i, 32]
-              raise DecodingError, "Offset out of bounds" if off < 32 * l || off > arg.size - 64
+              raise DecodingError, "Offset out of bounds" if off < 32 * l || off > arg.bytesize - 64
               off
             end
+            # a tail runs until the next distinct offset, so two elements
+            # sharing an offset decode from the same region like ethers
+            next_offsets = offsets.map { |off| offsets.find { |candidate| candidate > off } }
             offsets.each_with_index.map do |off, index|
               start = 32 + off
-              stop = index + 1 < offsets.length ? 32 + offsets[index + 1] : arg.size
-              raise DecodingError, "Offset out of bounds" if stop > arg.size || stop < start
+              stop = next_offsets[index] ? 32 + next_offsets[index] : arg.bytesize
+              raise DecodingError, "Offset out of bounds" if stop > arg.bytesize || stop < start
               type(nested_sub, arg[start, stop - start])
             end
           else
-            raise DecodingError, "Wrong data size for dynamic array" unless arg.size >= 32 + nested_sub.size * l
+            raise DecodingError, "Wrong data size for dynamic array" unless arg.bytesize >= 32 + nested_sub.size * l
             # decoded dynamic-sized arrays with static sub-types
             (0...l).map { |i| type(nested_sub, arg[32 + nested_sub.size * i, nested_sub.size]) }
           end
@@ -102,17 +120,21 @@ module Eth
           nested_sub = type.nested_sub
 
           if nested_sub.dynamic?
-            raise DecodingError, "Wrong data size for static array" unless arg.size >= 32 * l
+            raise DecodingError, "Wrong data size for static array" unless arg.bytesize >= 32 * l
             offsets = (0...l).map do |i|
               off = Util.deserialize_big_endian_to_int arg[32 * i, 32]
-              raise DecodingError, "Offset out of bounds" if off < 32 * l || off > arg.size - 32
+              raise DecodingError, "Offset out of bounds" if off < 32 * l || off > arg.bytesize - 32
               off
             end
+            next_offsets = offsets.map { |off| offsets.find { |candidate| candidate > off } }
             offsets.each_with_index.map do |off, i|
-              size = (i + 1 < offsets.length ? offsets[i + 1] : arg.size) - off
-              type(nested_sub, arg[off, size])
+              stop = next_offsets[i] || arg.bytesize
+              raise DecodingError, "Offset out of bounds" if stop < off
+              type(nested_sub, arg[off, stop - off])
             end
           else
+            raise DecodingError, "Wrong data size for static array" unless arg.bytesize >= nested_sub.size * l
+
             # decoded static-size arrays with static sub-types
             (0...l).map { |i| type(nested_sub, arg[nested_sub.size * i, nested_sub.size]) }
           end
@@ -139,35 +161,48 @@ module Eth
           # `Address.new(...).to_s`, which would cost two keccak rounds and two
           # 40-character scans per address. Other lengths keep the original
           # validation path so its error stays the same.
-          if data.size == 32
+          raise DecodingError, "Not enough data for address" if data.nil? || data.bytesize < 20
+          if data.bytesize == 32
+
+            # an address occupies the low 20 bytes; dirty high bytes are
+            # malformed encoding, which ethers rejects as well
+            raise DecodingError, "Invalid address: non-zero high bytes" unless data[0, 12].each_byte.all?(&:zero?)
             Util.prefix_hex(Util.bin_to_hex(data[12..-1]))
           else
             Address.new(Util.bin_to_hex data[12..-1]).to_s.downcase
           end
         when "string", "bytes"
           if type.sub_type.empty?
+            raise DecodingError, "Not enough data for string/bytes length" if data.nil? || data.bytesize < 32
             size = Util.deserialize_big_endian_to_int data[0, 32]
+            raise DecodingError, "Wrong data size for string/bytes object" if data.bytesize - 32 < size
 
             # decoded dynamic-sized array
             decoded = data[32..-1][0, size]
-            decoded.force_encoding(Encoding::UTF_8)
-            decoded
+            type.base_type == "string" ? decoded.force_encoding(Encoding::UTF_8) : decoded.b
           else
 
             # decoded static-sized array
-            data[0, type.sub_type.to_i]
+            raise DecodingError, "Not enough data for #{type}" if data.nil? || data.bytesize < type.sub_type.to_i
+            data[0, type.sub_type.to_i].b
           end
         when "hash"
+          raise DecodingError, "Not enough data for #{type}" if data.nil? || data.bytesize < 32
 
-          # decoded hash
+          # decoded hash, left-padded in its 32-byte word
           data[(32 - type.sub_type.to_i), type.sub_type.to_i]
         when "uint"
-
-          # decoded unsigned integer
-          Util.deserialize_big_endian_to_int data
-        when "int"
+          raise DecodingError, "Not enough data for uint" if data.nil? || data.bytesize < 32
           u = Util.deserialize_big_endian_to_int data
-          i = u >= 2 ** (type.sub_type.to_i - 1) ? (u - 2 ** 256) : u
+
+          # canonical data uses only the low `N` bits; garbage in the upper
+          # bits is masked away like ethers does instead of leaking through
+          u & (2 ** type.sub_type.to_i - 1)
+        when "int"
+          raise DecodingError, "Not enough data for int" if data.nil? || data.bytesize < 32
+          bits = type.sub_type.to_i
+          u = Util.deserialize_big_endian_to_int(data) & (2 ** bits - 1)
+          i = u >= 2 ** (bits - 1) ? (u - 2 ** bits) : u
 
           # decoded integer
           i
@@ -217,11 +252,12 @@ module Eth
       # @raise [DecodingError] if the encoded offsets overlap or leave the tuple head.
       def tuple_dynamic_ranges(offsets, total_size, head_size)
         ranges = {}
-        sorted = offsets.sort_by { |(_, pointer)| pointer }
-        sorted.each_with_index do |(index, pointer), idx|
+        pointers = offsets.map { |(_, pointer)| pointer }
+        distinct = pointers.uniq.sort
+        offsets.each do |index, pointer|
           raise DecodingError, "Offset out of bounds" if pointer < head_size || pointer > total_size
-          next_pointer = idx + 1 < sorted.length ? sorted[idx + 1][1] : total_size
-          raise DecodingError, "Offset out of bounds" if next_pointer < pointer || next_pointer > total_size
+          next_pointer = distinct.find { |candidate| candidate > pointer } || total_size
+          raise DecodingError, "Offset out of bounds" if next_pointer > total_size
           ranges[index] = [pointer, next_pointer]
         end
         ranges

@@ -81,28 +81,17 @@ module Eth
     # @return [ActiveSupport::HashWithIndifferentAccess] A hash of decoded event parameters.
     def decode_params(topics, data = "0x")
       inputs = @data["inputs"]
-
-      indexed_inputs, non_indexed_inputs = inputs.partition { _1["indexed"] }
-
-      {
-        **indexed_inputs.each_with_index.inject({}) do |result, (input, index)|
-          result[input["name"]] = Eth::Abi.decode([input["type"]], topics[index + 1])[0]
-          result
-        end,
-        **Hash[non_indexed_inputs.map { _1["name"] }.zip(
-                 Eth::Abi.decode(non_indexed_inputs.map { |i| i["type"] }, data)
-               )],
-      }
+      args, _kwargs = Abi::Event.decode_log(inputs, data, topics, false)
+      Hash[inputs.each_with_index.map { |input, index| [input["name"], args[index]] }]
     end
 
     private
 
     def type_name(x)
-      case x["type"]
-      when "tuple"
-        "(#{x["components"].map { |c| type_name(c) }.join(",")})"
+      if x.key?("components") && !x["components"].nil?
+        Abi::Type.parse(x["type"], x["components"]).to_s
       else
-        x["type"]
+        Abi::Type.parse(x["type"]).to_s
       end
     end
   end

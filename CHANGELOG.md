@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 ### Added
 * `Abi.decode` accepts pre-parsed `Abi::Type` instances, matching `Abi.encode`
 * `Abi::Type.parse` caches parsed types by type string (bounded, copy-on-write)
+* `Abi.decode` and `Abi.encode` accept a single type string like a one-element list
+* `Abi.solidity_packed` accepts single types/values and parsed `Abi::Type` instances
+* `Abi::Event.decode_log` resolves tuple and tuple-array inputs from the JSON ABI
+* `Abi::Type` handles inline tuple names (`(uint256 amount,bool ok)`) and empty tuples (`()`)
 
 ### Changed
 * **Breaking:** `Util.hex?` now returns `true`/`false` instead of `MatchData`/`nil`
@@ -17,6 +21,19 @@ All notable changes to this project will be documented in this file.
 * Perf: `Rlp::Encoder` encodes integers, strings, and arrays in a single pass (x4.9)
 * Perf: `Key`, `Key#sign`, and `Signature.recover` share one randomized secp256k1 context;
   `Key.new(priv:)` no longer generates and discards a random key pair (x1.6)
+
+### Fixed
+* **Breaking:** `string` values are never hex-decoded; only `bytes`/`bytesN` accept `0x`-prefixed hex, matching ethers and the ABI spec
+* **Breaking:** packed encoding pads array elements to full 32-byte words, like Solidity and ethers; nested arrays are flattened per element
+* **Breaking:** function and event signatures use canonical tuple types, including tuple arrays (selectors and topics change for such ABIs)
+* **Breaking:** decoding raises `Eth::Abi::DecodingError` instead of leaking `RangeError`/`NoMethodError` for short heads, out-of-bounds offsets, and truncated dynamic data
+* **Breaking:** decoding rejects addresses with non-zero high bytes in their 32-byte word
+* Decoding masks dirty high bits of `uintN`/`intN` words like ethers
+* Decoding follows ethers offset semantics: shared offsets decode the same region, unsorted offsets are resolved by position, and trailing data is tolerated
+* Contract calls without arguments return selector-only calldata instead of a zero word
+* Contract functions, outputs, errors, constructors, and events use parsed tuple types
+* Event decoding returns raw topic hashes for indexed dynamic values and raises on missing topics
+* Encoding byte-counts UTF-8 strings with `bytesize`; `uint256` accepts integral floats
 
 ## [0.5.19]
 ### Changed

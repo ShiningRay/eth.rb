@@ -45,7 +45,7 @@ describe Abi::Decoder do
     expect(Abi::Decoder.type(t_bool, Abi::Encoder.type(t_bool, true))).to eq true
     expect(Abi::Decoder.type(t_bool, Abi::Encoder.type(t_bool, false))).to eq false
 
-    # uncovered edge case
+    # uncovered edge case: a fixed-length array of one hash returns a list
     expect(Abi::Decoder.type(Abi::Type.new("hash", 32, [1]), "8cb9d52661513ac5490483c79ac715f5")).to eq ["8cb9d52661513ac5490483c79ac715f5"]
 
     # an address word that is not 32 bytes keeps the original validation path

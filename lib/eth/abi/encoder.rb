@@ -32,14 +32,17 @@ module Eth
       # @return [String] the encoded type.
       # @raise [EncodingError] if value does not match type.
       def type(type, arg)
-        if %w(string bytes).include? type.base_type and type.sub_type.empty? and type.dimensions.empty?
+        if type.base_type == "string" and type.sub_type.empty? and type.dimensions.empty?
           raise EncodingError, "Argument must be a String" unless arg.instance_of? String
-          arg = handle_hex_string arg, type
 
-          # encodes strings and bytes
-          size = type Type.size_type, arg.size
-          padding = Constant::BYTE_ZERO * (Util.ceil32(arg.size) - arg.size)
-          "#{size}#{arg}#{padding}"
+          # strings are never hex-decoded: `"0x41"` is the four characters
+          # `0`, `x`, `4`, `1`, matching the Solidity ABI and ethers
+          encode_dynamic_bytes arg.b
+        elsif type.base_type == "bytes" and type.sub_type.empty? and type.dimensions.empty?
+          raise EncodingError, "Argument must be a String" unless arg.instance_of? String
+
+          # bytes values may be given as `0x`-prefixed hex or raw binary
+          encode_dynamic_bytes(handle_hex_string(arg, type))
         elsif type.base_type == "tuple" && type.dimensions.empty?
           tuple arg, type
         elsif !type.dimensions.empty?
@@ -69,7 +72,10 @@ module Eth
           ufixed arg, type
         when "real", "fixed"
           fixed arg, type
-        when "string", "bytes"
+        when "string"
+          raise EncodingError, "Argument must be a String" unless arg.instance_of? String
+          encode_dynamic_bytes arg.b
+        when "bytes"
           bytes arg, type
         when "tuple"
           tuple arg, type
@@ -84,11 +90,22 @@ module Eth
 
       private
 
+      # Encodes a dynamic byte sequence with its length prefix and padding.
+      #
+      # @param arg [String] binary data to encode.
+      # @return [String] length-prefixed, right-padded word data.
+      def encode_dynamic_bytes(arg)
+        size = type Type.size_type, arg.bytesize
+        padding = Constant::BYTE_ZERO * (Util.ceil32(arg.bytesize) - arg.bytesize)
+        "#{size}#{arg}#{padding}"
+      end
+
       # Properly encodes unsigned integers.
       def uint(arg, type)
         arg = coerce_number arg
         raise ArgumentError, "Don't know how to handle this input." unless arg.is_a? Numeric
         raise ValueOutOfBounds, "Number out of range: #{arg}" if arg > Constant::UINT_MAX or arg < Constant::UINT_MIN
+        raise ValueOutOfBounds, "Number is not an integer: #{arg}" unless integral?(arg)
         real_size = type.sub_type.to_i
         i = arg.to_i
         raise ValueOutOfBounds, arg unless i >= 0 and i < 2 ** real_size
@@ -100,6 +117,7 @@ module Eth
         arg = coerce_number arg
         raise ArgumentError, "Don't know how to handle this input." unless arg.is_a? Numeric
         raise ValueOutOfBounds, "Number out of range: #{arg}" if arg > Constant::INT_MAX or arg < Constant::INT_MIN
+        raise ValueOutOfBounds, "Number is not an integer: #{arg}" unless integral?(arg)
         real_size = type.sub_type.to_i
         i = arg.to_i
         raise ValueOutOfBounds, arg unless i >= -2 ** (real_size - 1) and i < 2 ** (real_size - 1)
@@ -108,8 +126,15 @@ module Eth
 
       # Properly encodes booleans.
       def bool(arg)
-        raise EncodingError, "Argument is not bool: #{arg}" unless arg.instance_of? TrueClass or arg.instance_of? FalseClass
-        Util.zpad_int(arg ? 1 : 0)
+        case arg
+        when true, false
+          Util.zpad_int(arg ? 1 : 0)
+        when 0, 1
+          # integers 0 and 1 are accepted like ethers does
+          Util.zpad_int(arg)
+        else
+          raise EncodingError, "Argument is not bool: #{arg}"
+        end
       end
 
       # Properly encodes unsigned fixed-point numbers.
@@ -137,14 +162,10 @@ module Eth
         arg = handle_hex_string arg, type
 
         if type.sub_type.empty?
-          size = Util.zpad_int arg.size
-          padding = Constant::BYTE_ZERO * (Util.ceil32(arg.size) - arg.size)
-
-          # variable length string/bytes
-          "#{size}#{arg}#{padding}"
+          encode_dynamic_bytes arg
         else
-          raise ValueOutOfBounds, arg unless arg.size <= type.sub_type.to_i
-          padding = Constant::BYTE_ZERO * (32 - arg.size)
+          raise ValueOutOfBounds, arg unless arg.bytesize <= type.sub_type.to_i
+          padding = Constant::BYTE_ZERO * (32 - arg.bytesize)
 
           # fixed length string/bytes
           "#{arg}#{padding}"
@@ -187,11 +208,25 @@ module Eth
         offsets_and_static_values.join + dynamic_values.join
       end
 
+      # Coerces numeric strings to Ruby numbers. Decimal strings are
+      # interpreted as decimal (never as octal), and fractional values are kept
+      # as BigDecimal so integer encoders can reject them explicitly.
       def coerce_number(arg)
         return arg if arg.is_a? Numeric
-        return arg.to_i(0) if arg.is_a?(String) && arg.match?(/^-?(0x)?[0-9a-fA-F]+$/)
-        return BigDecimal(arg) if arg.is_a?(String) && arg.match?(/^-?\d+(\.\d+)?$/)
+        if arg.is_a?(String)
+          stripped = arg.strip
+          return stripped.to_i(16) if stripped.match?(/\A-?0[xX][0-9a-fA-F]+\z/)
+          return stripped.to_i if stripped.match?(/\A-?\d+\z/)
+          return BigDecimal(stripped) if stripped.match?(/\A-?\d+(\.\d+)?\z/)
+        end
         arg
+      end
+
+      # Tells whether a coerced number has no fractional part.
+      def integral?(arg)
+        return true if arg.is_a?(Integer)
+        return arg.finite? && arg == arg.truncate if arg.is_a?(Float)
+        arg.respond_to?(:frac) && arg.frac.zero?
       end
 
       # Encodes array values of any dimensionality.
@@ -265,17 +300,19 @@ module Eth
         size = type.sub_type.to_i
         raise EncodingError, "Argument too long: #{arg}" unless size > 0 and size <= 32
         if arg.is_a? Integer
+          raise ValueOutOfBounds, arg if arg < 0 or arg >= 2 ** (size * 8)
 
           # hash from integer
           Util.zpad_int arg
-        elsif arg.size == size
+        elsif arg.is_a? String and arg.bytesize == size
 
           # hash from encoded hash
-          Util.zpad arg, 32
-        elsif arg.size == size * 2
+          Util.zpad arg.b, 32
+        elsif arg.is_a? String and arg.size == size * 2 and Util.hex?(arg)
+          raise EncodingError, "Invalid hash hex length: #{arg}" unless arg.size == size * 2
 
           # hash from hexadecimal hash
-          Util.zpad_hex arg
+          Util.zpad Util.hex_to_bin(arg), 32
         else
           raise EncodingError, "Could not parse hash: #{arg}"
         end
@@ -283,26 +320,31 @@ module Eth
 
       # Properly encodes addresses.
       def address(arg)
-        if arg.is_a? Address
+        case arg
+        when Address
 
           # from checksummed address with 0x prefix
           Util.zpad_hex arg.to_s[2..-1]
-        elsif arg.is_a? Integer
+        when Integer
 
           # address from integer
+          raise ValueOutOfBounds, "Address out of range: #{arg}" if arg < 0 or arg >= 2 ** 160
           Util.zpad_int arg
-        elsif arg.size == 20
+        when String
+          raw =
+            if arg.bytesize == 20
 
-          # address from encoded address
-          Util.zpad arg, 32
-        elsif arg.size == 40
+              # address from encoded address
+              arg.b
+            elsif (arg.size == 40 || (arg.size == 42 && Util.prefixed?(arg))) && Util.hex?(arg)
 
-          # address from hexadecimal address
-          Util.zpad_hex arg
-        elsif arg.size == 42 and arg[0, 2] == "0x"
-
-          # address from hexadecimal address with 0x prefix
-          Util.zpad_hex arg[2..-1]
+              # address from hexadecimal address with or without prefix
+              Util.hex_to_bin(arg)
+            else
+              raise EncodingError, "Could not parse address: #{arg}"
+            end
+          raise EncodingError, "Could not parse address: #{arg}" unless raw.bytesize == 20
+          Util.zpad raw, 32
         else
           raise EncodingError, "Could not parse address: #{arg}"
         end

@@ -77,13 +77,15 @@ module Eth
     # @return [String] the encoded packed ABI data.
     # @raise [ArgumentError] if types and args are of different size.
     def solidity_packed(types, args)
+      types = [types] unless types.instance_of? Array
+      args = [args] unless args.instance_of? Array
       raise ArgumentError, "Types and values must be the same length" if types.length != args.length
 
-      # We do not use the type system for packed encoding but want to call the parser once
-      # to enforce the type validation.
-      _ = types.map { |t| Type === t ? t : Type.parse(t) }
+      # parse once, so `Type` instances, aliases (`uint`), tuple strings and
+      # tuple JSON components all reach the packed encoder in canonical form
+      parsed_types = types.map { |t| Type === t ? t : Type.parse(t) }
 
-      packed = types.zip(args).map do |type, arg|
+      packed = parsed_types.zip(args).map do |type, arg|
         Abi::Packed::Encoder.type(type, arg)
       end.join
       packed.force_encoding(Encoding::ASCII_8BIT)
@@ -99,6 +101,11 @@ module Eth
 
       # accept hex abi but decode it first
       data = Util.hex_to_bin data if Util.hex? data
+      raise DecodingError, "Value must be a String" unless data.instance_of? String
+      data = data.b unless data.encoding == Encoding::ASCII_8BIT
+
+      # a single type string decodes like a one-element type list (encode already does this)
+      types = [types] unless types.instance_of? Array
 
       # parse all types; pre-parsed types are passed through, matching
       # `encode`, so a caller holding `Type` instances does not pay a copy
@@ -106,40 +113,36 @@ module Eth
 
       # prepare output data
       outputs = [nil] * types.size
-      start_positions = [nil] * types.size + [data.size]
+      dynamic_positions = []
       pos = 0
       parsed_types.each_with_index do |t, i|
         if t.dynamic?
 
           # record start position for dynamic type
-          start_positions[i] = Util.deserialize_big_endian_to_int(data[pos, 32])
-          j = i - 1
-          while j >= 0 and start_positions[j].nil?
-            start_positions[j] = start_positions[i]
-            j -= 1
-          end
+          raise DecodingError, "Not enough data for head" if pos + 32 > data.size
+          dynamic_positions << [i, Util.deserialize_big_endian_to_int(data[pos, 32])]
           pos += 32
         else
 
           # get data directly for static types
+          raise DecodingError, "Not enough data for head" if pos + t.size > data.size
           outputs[i] = data[pos, t.size]
           pos += t.size
         end
       end
-
-      # add start position equal the length of the entire data
-      j = types.size - 1
-      while j >= 0 and start_positions[j].nil?
-        start_positions[j] = start_positions[types.size]
-        j -= 1
-      end
       raise DecodingError, "Not enough data for head" unless pos <= data.size
 
-      # add dynamic types
-      parsed_types.each_with_index do |t, i|
-        if t.dynamic?
-          offset, next_offset = start_positions[i, 2]
-          outputs[i] = data[offset...next_offset]
+      # every dynamic tail must point inside the payload and must not start
+      # inside the head; tails sharing an offset are decoded from the same
+      # region, and a tail runs until the next distinct offset or the end
+      unless dynamic_positions.empty?
+        sorted = dynamic_positions.map(&:last).uniq.sort
+        dynamic_positions.each do |index, offset|
+          raise DecodingError, "Offset out of bounds" if offset < pos || offset > data.size
+          following = sorted.find { |candidate| candidate > offset }
+          stop = following || data.size
+          raise DecodingError, "Offset out of bounds" if stop > data.size
+          outputs[index] = data[offset...stop]
         end
       end
 

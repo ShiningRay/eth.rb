@@ -3,15 +3,23 @@
 require "spec_helper"
 
 describe Abi::Packed::Encoder do
+  def word(n)
+    n.to_s(16).rjust(64, "0")
+  end
+  # Solidity pads every array element to a full 32-byte word in packed mode
+  # ("The encoding of an array is the concatenation of the encoding of its
+  # elements with padding"), so these vectors carry full words even for
+  # `uint8[]`. Expected hex was cross-checked against ethers v6
+  # `solidityPacked` and a solc 0.8.28 deploy.
   it "encodes packed types" do
-    expect(Util.bin_to_hex Abi.solidity_packed(["uint8[]"], [[1, 2, 3]])).to eq "010203"
-    expect(Util.bin_to_hex Abi.solidity_packed(["uint16[]"], [[1, 2, 3]])).to eq "000100020003"
+    expect(Util.bin_to_hex Abi.solidity_packed(["uint8[]"], [[1, 2, 3]])).to eq "#{word(1)}#{word(2)}#{word(3)}"
+    expect(Util.bin_to_hex Abi.solidity_packed(["uint16[]"], [[1, 2, 3]])).to eq "#{word(1)}#{word(2)}#{word(3)}"
     expect(Util.bin_to_hex Abi.solidity_packed(["uint32"], [17])).to eq "00000011"
     expect(Util.bin_to_hex Abi.solidity_packed(["uint64"], [17])).to eq "0000000000000011"
-    expect(Util.bin_to_hex Abi.solidity_packed(["bool[]"], [[true, false]])).to eq "0100"
+    expect(Util.bin_to_hex Abi.solidity_packed(["bool[]"], [[true, false]])).to eq "#{word(1)}#{word(0)}"
     expect(Util.bin_to_hex Abi.solidity_packed(["bool"], [true])).to eq "01"
-    expect(Util.bin_to_hex Abi.solidity_packed(["int32[]"], [[1, 2, 3]])).to eq "000000010000000200000003"
-    expect(Util.bin_to_hex Abi.solidity_packed(["int64[]"], [[1, 2, 3]])).to eq "000000000000000100000000000000020000000000000003"
+    expect(Util.bin_to_hex Abi.solidity_packed(["int32[]"], [[1, 2, 3]])).to eq "#{word(1)}#{word(2)}#{word(3)}"
+    expect(Util.bin_to_hex Abi.solidity_packed(["int64[]"], [[1, 2, 3]])).to eq "#{word(1)}#{word(2)}#{word(3)}"
     expect(Util.bin_to_hex Abi.solidity_packed(["int64"], [17])).to eq "0000000000000011"
     expect(Util.bin_to_hex Abi.solidity_packed(["int128"], [17])).to eq "00000000000000000000000000000011"
     expect(Util.bin_to_hex Abi.solidity_packed(["bytes1"], ["0x42"])).to eq "42"
@@ -214,28 +222,28 @@ describe Abi::Packed::Encoder do
     it "uint16[]" do
       types = ["uint16[]"]
       values = [[1, 2]]
-      data = "00010002"
+      data = "#{word(1)}#{word(2)}"
       expect(Util.bin_to_hex Abi.solidity_packed(types, values)).to eq data
     end
 
     it "bool[]" do
       types = ["bool[]"]
       values = [[true, false]]
-      data = "0100"
+      data = "#{word(1)}#{word(0)}"
       expect(Util.bin_to_hex Abi.solidity_packed(types, values)).to eq data
     end
 
     it "uint16[]" do
       types = ["uint16[]"]
       values = [[1, 2]]
-      data = "00010002"
+      data = "#{word(1)}#{word(2)}"
       expect(Util.bin_to_hex Abi.solidity_packed(types, values)).to eq data
     end
 
     it "uint16[2]" do
       types = ["uint16[2]"]
       values = [[1, 2]]
-      data = "00010002"
+      data = "#{word(1)}#{word(2)}"
       expect(Util.bin_to_hex Abi.solidity_packed(types, values)).to eq data
     end
 
@@ -247,14 +255,14 @@ describe Abi::Packed::Encoder do
     end
 
     it "encodes packed types" do
-      expect(Util.bin_to_hex Abi.solidity_packed(["uint8[]"], [[1, 2, 3]])).to eq "010203"
-      expect(Util.bin_to_hex Abi.solidity_packed(["uint16[]"], [[1, 2, 3]])).to eq "000100020003"
+      expect(Util.bin_to_hex Abi.solidity_packed(["uint8[]"], [[1, 2, 3]])).to eq "#{word(1)}#{word(2)}#{word(3)}"
+      expect(Util.bin_to_hex Abi.solidity_packed(["uint16[]"], [[1, 2, 3]])).to eq "#{word(1)}#{word(2)}#{word(3)}"
       expect(Util.bin_to_hex Abi.solidity_packed(["uint32"], [17])).to eq "00000011"
       expect(Util.bin_to_hex Abi.solidity_packed(["uint64"], [17])).to eq "0000000000000011"
-      expect(Util.bin_to_hex Abi.solidity_packed(["bool[]"], [[true, false]])).to eq "0100"
+      expect(Util.bin_to_hex Abi.solidity_packed(["bool[]"], [[true, false]])).to eq "#{word(1)}#{word(0)}"
       expect(Util.bin_to_hex Abi.solidity_packed(["bool"], [true])).to eq "01"
-      expect(Util.bin_to_hex Abi.solidity_packed(["int32[]"], [[1, 2, 3]])).to eq "000000010000000200000003"
-      expect(Util.bin_to_hex Abi.solidity_packed(["int64[]"], [[1, 2, 3]])).to eq "000000000000000100000000000000020000000000000003"
+      expect(Util.bin_to_hex Abi.solidity_packed(["int32[]"], [[1, 2, 3]])).to eq "#{word(1)}#{word(2)}#{word(3)}"
+      expect(Util.bin_to_hex Abi.solidity_packed(["int64[]"], [[1, 2, 3]])).to eq "#{word(1)}#{word(2)}#{word(3)}"
       expect(Util.bin_to_hex Abi.solidity_packed(["int32"], [17])).to eq "00000011"
       expect(Util.bin_to_hex Abi.solidity_packed(["int64"], [17])).to eq "0000000000000011"
       expect(Util.bin_to_hex Abi.solidity_packed(["int128"], [17])).to eq "00000000000000000000000000000011"

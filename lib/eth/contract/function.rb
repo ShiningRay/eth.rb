@@ -60,8 +60,12 @@ module Eth
     # @return [String] encoded function call data
     def encode_call(*args)
       types = inputs.map(&:parsed_type)
+
+      # a call without arguments is just the selector, with no zero padding
+      return Util.prefix_hex(signature) if types.empty?
+
       encoded_str = Util.bin_to_hex(Eth::Abi.encode(types, args))
-      Util.prefix_hex(signature + (encoded_str.empty? ? "0" * 64 : encoded_str))
+      Util.prefix_hex(signature + encoded_str)
     end
 
     # Decodes a function call result

@@ -1,0 +1,126 @@
+[
+ {
+  "type": "function",
+  "name": "f",
+  "stateMutability": "nonpayable",
+  "outputs": [],
+  "inputs": [
+   {
+    "name": "items",
+    "type": "tuple[]",
+    "components": [
+     {
+      "name": "x",
+      "type": "uint256"
+     },
+     {
+      "name": "s",
+      "type": "string"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "type": "function",
+  "name": "g",
+  "stateMutability": "view",
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint256"
+   }
+  ],
+  "inputs": []
+ },
+ {
+  "type": "function",
+  "name": "h",
+  "stateMutability": "nonpayable",
+  "outputs": [],
+  "inputs": [
+   {
+    "name": "a",
+    "type": "uint256"
+   },
+   {
+    "name": "b",
+    "type": "tuple",
+    "components": [
+     {
+      "name": "y",
+      "type": "address"
+     },
+     {
+      "name": "z",
+      "type": "bytes"
+     }
+    ]
+   },
+   {
+    "name": "c",
+    "type": "string[2]"
+   },
+   {
+    "name": "d",
+    "type": "bool"
+   }
+  ]
+ },
+ {
+  "type": "function",
+  "name": "nested",
+  "stateMutability": "nonpayable",
+  "outputs": [],
+  "inputs": [
+   {
+    "name": "m",
+    "type": "tuple[2][]",
+    "components": [
+     {
+      "name": "q",
+      "type": "tuple",
+      "components": [
+       {
+        "name": "i",
+        "type": "uint8"
+       },
+       {
+        "name": "j",
+        "type": "int256"
+       }
+      ]
+     },
+     {
+      "name": "r",
+      "type": "bytes32"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "type": "function",
+  "name": "over",
+  "stateMutability": "nonpayable",
+  "outputs": [],
+  "inputs": [
+   {
+    "name": "s",
+    "type": "string"
+   },
+   {
+    "name": "b",
+    "type": "bytes"
+   },
+   {
+    "name": "arr",
+    "type": "uint256[][]"
+   },
+   {
+    "name": "addr",
+    "type": "address"
+   }
+  ]
+ }
+]

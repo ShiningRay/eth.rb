@@ -44,17 +44,18 @@ module Eth
         Util.prefix_hex(Util.bin_to_hex(Util.keccak256(sig))[0, 8])
       end
 
-      # Gets the input type for functions.
+      # Gets the canonical input type for functions, expanding tuple types
+      # (including tuple arrays) recursively.
       #
       # @param input [Hash] function input.
-      # @return [String] input type.
+      # @return [String] canonical input type.
       def type(input)
-        if input["type"] == "tuple"
-          "(#{input["components"].map { |c| type(c) }.join(",")})"
-        elsif input["type"] == "enum"
-          "uint8"
+        return "uint8" if input["type"] == "enum"
+
+        if input.key?("components") && !input["components"].nil?
+          Type.parse(input["type"], input["components"]).to_s
         else
-          input["type"]
+          Type.parse(input["type"]).to_s
         end
       end
 
@@ -109,7 +110,7 @@ module Eth
         selector_to_interfaces = Hash[interfaces.map { |i| [selector(i), i] }]
         if (interface = selector_to_interfaces[selector])
           inputs = interface.fetch("inputs", [])
-          types = inputs.map { |i| type(i) }
+          types = inputs.map { |i| parse_input_type(i) }
           args = Abi.decode(types, payload)
           kwargs = {}
           inputs.each_with_index do |input, i|
@@ -117,6 +118,20 @@ module Eth
             kwargs[name.to_sym] = args[i] unless name.empty?
           end
           CallDescription.new(interface, selector, args, kwargs)
+        end
+      end
+
+      # Parses a function input into an ABI type, expanding tuple components
+      # and array dimensions from the JSON ABI.
+      #
+      # @param input [Hash] function input.
+      # @return [Eth::Abi::Type] parsed type.
+      def parse_input_type(input)
+        return Type.parse("uint8") if input["type"] == "enum"
+        if input.key?("components") && !input["components"].nil?
+          Type.parse(input["type"], input["components"], input["name"])
+        else
+          Type.parse(input["type"])
         end
       end
     end

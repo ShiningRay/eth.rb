@@ -70,7 +70,7 @@ describe Contract do
       file = "spec/fixtures/abi/Tuple.json"
       abi = JSON.parse(File.read(file))
       tuples = Contract.from_abi(name: "Tuple", address: "0x0000000000000000000000000000000000000000", abi: abi)
-      expect(tuples.functions[0].inputs[0].type).to eq("tuple")
+      expect(tuples.functions[0].inputs[0].type).to eq("(string,string,(uint256,string,(string,bytes))[],uint256,string[],bytes[10],(string,bytes))")
       expect(tuples.functions[0].inputs[0].parsed_type.components.size).to eq(7)
       expect(tuples.functions[0].inputs[0].parsed_type.components[0].base_type).to eq("string")
       expect(tuples.functions[0].inputs[0].parsed_type.components[0].dimensions).to eq([])

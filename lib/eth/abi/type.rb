@@ -141,11 +141,16 @@ module Eth
           tuple_str = type.start_with?("tuple(") ? type : "tuple#{type}"
           inner, rest = extract_tuple(tuple_str)
           inner_types = split_tuple_types(inner)
-          inner_types.each { |t| Type.parse(t) }
+          inner_types.each { |t| Type.parse(split_component(t).first) }
           base_type = "tuple"
           sub_type = ""
           dimension = rest
-          components ||= inner_types.map { |t| { "type" => t } }
+          if components.nil?
+            components = inner_types.map do |component|
+              component_type, component_name = split_component(component)
+              component_name.nil? ? { "type" => component_type } : { "type" => component_type, "name" => component_name }
+            end
+          end
         else
           match = /\A([a-z]+)([0-9]*x?[0-9]*)((?:\[\d+\]|\[\])*)\z/.match(type)
           raise ParseError, "Invalid type format" unless match
@@ -164,7 +169,12 @@ module Eth
         @base_type = base_type
         @sub_type = sub_type
         @dimensions = dims.map { |x| x == "[]" ? 0 : x[1...-1].to_i }
-        @components = components.map { |component| Abi::Type.parse(component["type"], component.dig("components"), component.dig("name")) } if components&.any?
+        @components =
+          if components.nil?
+            nil
+          else
+            components.map { |component| Abi::Type.parse(component["type"], component.dig("components"), component.dig("name")) }
+          end
         @name = component_name
       end
 
@@ -182,9 +192,11 @@ module Eth
       # @param another_type [Eth::Abi::Type] another type to be compared.
       # @return [Boolean] true if all attributes match.
       def ==(another_type)
+        return false unless another_type.is_a? Type
         base_type == another_type.base_type and
           sub_type == another_type.sub_type and
-          dimensions == another_type.dimensions
+          dimensions == another_type.dimensions and
+          components == another_type.components
       end
 
       # Computes the size of a type if possible.
@@ -198,10 +210,17 @@ module Eth
         return @size if @size_done
         s = nil
         if dimensions.empty?
-          if !(["string", "bytes", "tuple"].include?(base_type) and sub_type.empty?)
+          if base_type == "tuple" && sub_type.empty?
+
+            # a bare `tuple` without components stays dynamic; an explicitly
+            # empty tuple `()` occupies zero bytes
+            if components && components.empty?
+              s = 0
+            elsif components && components.none?(&:dynamic?)
+              s = components.sum(&:size)
+            end
+          elsif !(["string", "bytes"].include?(base_type) and sub_type.empty?)
             s = 32
-          elsif base_type == "tuple" and components&.none?(&:dynamic?)
-            s = components.sum(&:size)
           end
         elsif dimensions.last != 0 and !nested_sub.dynamic?
           s = dimensions.last * nested_sub.size
@@ -230,7 +249,13 @@ module Eth
       # @return [String] the type string.
       def to_s
         if base_type == "tuple"
-          "(" + components.map(&:to_s).join(",") + ")" + (dimensions.size > 0 ? dimensions.map { |x| "[#{x == 0 ? "" : x}]" }.join : "")
+          body =
+            if components.nil?
+              "tuple"
+            else
+              "(" + components.map(&:to_s).join(",") + ")"
+            end
+          body + (dimensions.size > 0 ? dimensions.map { |x| "[#{x == 0 ? "" : x}]" }.join : "")
         elsif dimensions.empty?
           if %w[string bytes].include?(base_type) and sub_type.empty?
             base_type
@@ -243,6 +268,31 @@ module Eth
       end
 
       private
+
+      # Splits an inline tuple component into its type expression and an
+      # optional trailing name, e.g. `uint256 amount` or `(bool) ok`.
+      def split_component(component)
+        component = component.strip
+        return [component, nil] if component.empty?
+
+        depth = 0
+        last_space = nil
+        component.each_char.with_index do |ch, i|
+          case ch
+          when "("
+            depth += 1
+          when ")"
+            depth -= 1
+          when " "
+            last_space = i if depth.zero?
+          end
+        end
+        return [component, nil] if last_space.nil?
+        type_part = component[0...last_space].strip
+        name_part = component[(last_space + 1)..].strip
+        raise ParseError, "Invalid tuple component" if type_part.empty? || name_part.empty?
+        [type_part, name_part]
+      end
 
       # Validates all known base types and raises if an issue occurs.
       def validate_base_type(base_type, sub_type)

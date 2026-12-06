@@ -30,172 +30,281 @@ module Eth
         # Encodes a specific value, either static or dynamic in non-standard
         # packed encoding mode.
         #
-        # @param type [Eth::Abi::Type] type to be encoded.
+        # @param type [Eth::Abi::Type, String] type to be encoded.
         # @param arg [String|Number] value to be encoded.
         # @return [String] the packed encoded type.
         # @raise [EncodingError] if value does not match type.
+        # @raise [ValueOutOfBounds] if the value does not fit the type.
         # @raise [ArgumentError] if encoding fails for type.
         def type(type, arg)
-          case type
-          when /^uint(\d+)$/
-            uint(arg, $1.to_i / 8)
-          when /^int(\d+)$/
-            int(arg, $1.to_i / 8)
+          type = Type.parse(type) unless Type === type
+          pack type, arg, false
+        end
+
+        private
+
+        # Encodes one value in packed mode.
+        #
+        # @param type [Eth::Abi::Type] the type to encode.
+        # @param arg [Object] the value to encode.
+        # @param array_element [Boolean] true when the value sits inside an
+        #   array, where Solidity pads every element to a multiple of 32 bytes.
+        # @return [String] packed bytes.
+        def pack(type, arg, array_element)
+          if type.base_type == "tuple" && type.dimensions.empty?
+            tuple type, arg, array_element
+          elsif !type.dimensions.empty?
+            raise EncodingError, "Expecting Array value: #{arg}" unless arg.is_a? Array
+            required = type.dimensions.last
+            if required != 0 && arg.size != required
+              raise EncodingError, "Expecting #{required} elements: #{arg.size} provided"
+            end
+            nested_sub = type.nested_sub
+
+            # array elements are encoded in place, but padded to words
+            arg.map { |value| pack(nested_sub, value, true) }.join.b
+          else
+            scalar type, arg, array_element
+          end
+        end
+
+        # Encodes a non-array value in packed mode.
+        #
+        # @param type [Eth::Abi::Type] the type to encode.
+        # @param arg [Object] the value to encode.
+        # @param array_element [Boolean] true when the value sits inside an array.
+        # @return [String] packed bytes.
+        def scalar(type, arg, array_element)
+          case type.base_type
+          when "uint"
+            uint arg, type.sub_type.to_i / 8, array_element
+          when "int"
+            int arg, type.sub_type.to_i / 8, array_element
           when "bool"
-            bool(arg)
-          when /^ureal(\d+)x(\d+)$/, /^ufixed(\d+)x(\d+)$/
-            ufixed(arg, $1.to_i / 8, $2.to_i)
-          when /^real(\d+)x(\d+)$/, /^fixed(\d+)x(\d+)$/
-            fixed(arg, $1.to_i / 8, $2.to_i)
+            bool arg, array_element
+          when "ureal", "ufixed"
+            high, low = type.sub_type.split("x").map(&:to_i)
+            ufixed arg, high / 8, low, array_element
+          when "real", "fixed"
+            high, low = type.sub_type.split("x").map(&:to_i)
+            fixed arg, high / 8, low, array_element
           when "string"
-            string(arg)
-          when /^bytes(\d+)$/
-            bytes(arg, $1.to_i)
+            string arg
           when "bytes"
-            string(arg)
-          when /^tuple\((.+)\)$/
-            tuple($1.split(","), arg)
-          when /^hash(\d+)$/
-            hash(arg, $1.to_i / 8)
+            if type.sub_type.empty?
+              dynamic_bytes arg
+            else
+              bytes arg, type.sub_type.to_i, array_element
+            end
+          when "hash"
+            # `hashN` denotes an N-byte digest; the historical aliases
+            # `hash256`/`hash128` (bit widths) remain accepted and map to
+            # 32/16 bytes
+            digits = type.sub_type.to_i
+            length = digits > 32 ? digits / 8 : digits
+            hash arg, length, array_element
           when "address"
-            address(arg)
-          when /^(.+)\[\]$/
-            array($1, arg)
-          when /^(.+)\[(\d+)\]$/
-            fixed_array($1, arg, $2.to_i)
+            address arg, array_element
           else
             raise EncodingError, "Unhandled type: #{type}"
           end
         end
 
-        private
-
-        # Properly encodes signed integers.
-        def uint(value, byte_size)
-          raise ArgumentError, "Don't know how to handle this input." unless value.is_a? Numeric
-          raise ValueOutOfBounds, "Number out of range: #{value}" if value > Constant::UINT_MAX or value < Constant::UINT_MIN
-          i = value.to_i
-          Util.zpad_int i, byte_size
+        # Encodes unsigned integers at their natural width, or as a full word
+        # with zero padding when part of an array.
+        #
+        # @param value [Numeric, String] the value to encode.
+        # @param byte_size [Integer] the natural byte width.
+        # @param padded [Boolean] true when the value is an array element.
+        # @return [String] packed bytes.
+        def uint(value, byte_size, padded = false)
+          i = coerce_integer value
+          width = padded ? 32 : byte_size
+          raise ValueOutOfBounds, "Number out of range: #{value}" unless i >= 0 and i < 2 ** (byte_size * 8)
+          Util.zpad_int i, width
         end
 
-        # Properly encodes signed integers.
-        def int(value, byte_size)
-          raise ArgumentError, "Don't know how to handle this input." unless value.is_a? Numeric
-          raise ValueOutOfBounds, "Number out of range: #{value}" if value > Constant::INT_MAX or value < Constant::INT_MIN
-          real_size = byte_size * 8
-          i = value.to_i % 2 ** real_size
-          Util.zpad_int i, byte_size
+        # Encodes signed integers at their natural width using two's
+        # complement, or sign extends to a full word when part of an array.
+        #
+        # @param value [Numeric, String] the value to encode.
+        # @param byte_size [Integer] the natural byte width.
+        # @param padded [Boolean] true when the value is an array element.
+        # @return [String] packed bytes.
+        def int(value, byte_size, padded = false)
+          i = coerce_integer value
+          bits = byte_size * 8
+          raise ValueOutOfBounds, "Number out of range: #{value}" unless i >= -2 ** (bits - 1) and i < 2 ** (bits - 1)
+          width = padded ? 32 : byte_size
+          Util.zpad_int(i % 2 ** (width * 8), width)
         end
 
-        # Properly encodes booleans.
-        def bool(value)
-          raise EncodingError, "Argument is not bool: #{value}" unless value.instance_of? TrueClass or value.instance_of? FalseClass
-          (value ? "\x01" : "\x00").b
+        # Encodes booleans as a single byte, or a full zero-padded word when
+        # part of an array.
+        #
+        # @param value [Boolean, Integer] the value to encode.
+        # @param padded [Boolean] true when the value is an array element.
+        # @return [String] packed bytes.
+        def bool(value, padded = false)
+          v =
+            case value
+            when true, 1 then 1
+            when false, 0 then 0
+            else raise EncodingError, "Argument is not bool: #{value}"
+            end
+          padded ? Util.zpad_int(v) : (v.zero? ? Constant::BYTE_ZERO.b : Constant::BYTE_ONE.b)
         end
 
-        # Properly encodes unsigned fixed-point numbers.
-        def ufixed(value, byte_size, decimals)
-          raise ArgumentError, "Don't know how to handle this input." unless value.is_a? Numeric
-          raise ValueOutOfBounds, value unless value >= 0 and value < 2 ** decimals
-          scaled_value = (value * (10 ** decimals)).to_i
-          uint(scaled_value, byte_size)
+        # Encodes unsigned fixed-point numbers.
+        def ufixed(value, byte_size, decimals, padded = false)
+          n = coerce_number value
+          raise ArgumentError, "Don't know how to handle this input." unless n.is_a? Numeric
+          raise ValueOutOfBounds, value unless n >= 0 and n < 2 ** decimals
+          uint((n * 10 ** decimals).to_i, byte_size, padded)
         end
 
-        # Properly encodes signed fixed-point numbers.
-        def fixed(value, byte_size, decimals)
-          raise ArgumentError, "Don't know how to handle this input." unless value.is_a? Numeric
-          raise ValueOutOfBounds, value unless value >= -2 ** (decimals - 1) and value < 2 ** (decimals - 1)
-          scaled_value = (value * (10 ** decimals)).to_i
-          int(scaled_value, byte_size)
+        # Encodes signed fixed-point numbers.
+        def fixed(value, byte_size, decimals, padded = false)
+          n = coerce_number value
+          raise ArgumentError, "Don't know how to handle this input." unless n.is_a? Numeric
+          raise ValueOutOfBounds, value unless n >= -2 ** (decimals - 1) and n < 2 ** (decimals - 1)
+          int((n * 10 ** decimals).to_i, byte_size, padded)
         end
 
-        # Properly encodes byte(-string)s.
-        def bytes(value, length)
+        # Encodes fixed-length byte sequences. A value of exactly `length`
+        # bytes is read as binary; a hex form of `2 * length` characters
+        # (optionally `0x`-prefixed) is read as hex.
+        #
+        # @param value [String] the value to encode.
+        # @param length [Integer] the byte width of the type.
+        # @param padded [Boolean] true when the value is an array element.
+        # @return [String] packed bytes.
+        def bytes(value, length, padded = false)
           raise EncodingError, "Expecting String: #{value}" unless value.instance_of? String
-          value = handle_hex_string value, length
-          raise ArgumentError, "Value must be a string of length #{length}" unless value.is_a?(String) && value.bytesize == length
-          value.b
+          raw =
+            if value.bytesize == length
+              value.b
+            elsif Util.prefixed?(value) || (value.size == length * 2 && Util.hex?(value))
+              Util.hex_to_bin value
+            else
+              value.b
+            end
+          raise EncodingError, "Value must be #{length} bytes: #{value}" unless raw.bytesize == length
+          padded ? raw + Constant::BYTE_ZERO * (32 - raw.bytesize) : raw
         end
 
-        # Properly encodes (byte-)strings.
+        # Encodes dynamic `bytes` values in packed mode. A `0x`-prefixed
+        # string is read as hex; everything else is raw binary.
+        #
+        # @param value [String] the value to encode.
+        # @return [String] packed bytes.
+        def dynamic_bytes(value)
+          raise EncodingError, "Expecting String: #{value}" unless value.instance_of? String
+          Util.prefixed?(value) ? Util.hex_to_bin(value) : value.b
+        end
+
+        # Encodes strings. Strings are never hex-decoded: `"0x41"` is the four
+        # characters `0`, `x`, `4`, `1`, matching Solidity and ethers.
+        #
+        # @param value [String] the string to encode.
+        # @return [String] packed bytes.
         def string(value)
-          raise ArgumentError, "Value must be a string" unless value.is_a?(String)
+          raise EncodingError, "Value must be a string: #{value}" unless value.is_a? String
           value.b
         end
 
-        # Properly encodes tuples.
-        def tuple(types, values)
-          Abi.solidity_packed(types, values)
+        # Encodes tuples as the concatenation of their packed members.
+        #
+        # @param type [Eth::Abi::Type] the tuple type.
+        # @param values [Array, Hash] the tuple value.
+        # @param array_element [Boolean] true when the tuple is an array element.
+        # @return [String] packed bytes.
+        def tuple(type, values, array_element)
+          unless values.is_a?(Hash) || values.is_a?(Array)
+            raise EncodingError, "Expecting Hash or Array: #{values}"
+          end
+          raise EncodingError, "Cannot encode tuples without known components" if type.components.nil?
+          raise EncodingError, "Expecting #{type.components.size} elements: #{values}" unless values.size == type.components.size
+          values = values.transform_keys(&:to_s) if values.is_a?(Hash)
+
+          type.components.each_with_index.map do |component, i|
+            value = values.is_a?(Array) ? values[i] : values[component.name]
+            pack component, value, array_element
+          end.join.b
         end
 
-        # Properly encodes hash-strings.
-        def hash(value, byte_size)
-          raise EncodingError, "Argument too long: #{value}" unless byte_size > 0 and byte_size <= 32
-          hash_bytes = handle_hex_string value, byte_size
-          hash_bytes.b
+        # Encodes a hash digest of `length` bytes.
+        #
+        # @param value [String] the binary or hex digest.
+        # @param length [Integer] the digest length in bytes.
+        # @param padded [Boolean] true when the value is an array element.
+        # @return [String] packed bytes.
+        def hash(value, length, padded = false)
+          raise EncodingError, "Argument too long: #{value}" unless length > 0 and length <= 32
+          bytes value, length, padded
         end
 
-        # Properly encodes addresses.
-        def address(value)
-          if value.is_a? Address
+        # Encodes addresses as their 20 raw bytes, or a full left-padded word
+        # when part of an array.
+        #
+        # @param value [Address, Integer, String] the address.
+        # @param padded [Boolean] true when the value is an array element.
+        # @return [String] packed bytes.
+        def address(value, padded = false)
+          raw =
+            case value
+            when Address
+              Util.hex_to_bin value.to_s[2..-1]
+            when Integer
+              raise ValueOutOfBounds, "Address out of range: #{value}" if value < 0 or value >= 2 ** 160
+              Util.zpad_int value, 20
+            when String
+              if value.bytesize == 20
+                value.b
+              elsif (value.size == 40 || (value.size == 42 && Util.prefixed?(value))) && Util.hex?(value)
+                Util.hex_to_bin value
+              else
+                raise EncodingError, "Could not parse address: #{value}"
+              end
+            else
+              raise EncodingError, "Could not parse address: #{value}"
+            end
+          raise EncodingError, "Could not parse address: #{value}" unless raw.bytesize == 20
+          padded ? Util.zpad(raw, 32) : raw
+        end
 
-            # from checksummed address with 0x prefix
-            Util.zpad_hex value.to_s[2..-1], 20
-          elsif value.is_a? Integer
-
-            # address from integer
-            Util.zpad_int value, 20
-          elsif value.size == 20
-
-            # address from encoded address
-            Util.zpad value, 20
-          elsif value.size == 40
-
-            # address from hexadecimal address
-            Util.zpad_hex value, 20
-          elsif value.size == 42 and value[0, 2] == "0x"
-
-            # address from hexadecimal address with 0x prefix
-            Util.zpad_hex value[2..-1], 20
+        # Coerces an integer-like value, accepting decimal and `0x` strings.
+        #
+        # @param value [Numeric, String] the value to coerce.
+        # @return [Integer] the integer value.
+        # @raise [ArgumentError] if the value is not an integer.
+        def coerce_integer(value)
+          n = coerce_number value
+          raise ArgumentError, "Don't know how to handle this input: #{value}" unless n.is_a? Numeric
+          if n.is_a?(BigDecimal)
+            raise ValueOutOfBounds, "Number is not an integer: #{value}" unless n.frac.zero?
+            n.to_i
+          elsif n.is_a?(Integer)
+            n
           else
-            raise EncodingError, "Could not parse address: #{value}"
+            raise ValueOutOfBounds, "Number is not an integer: #{value}" unless n.is_a?(Float) && n.finite? && n == n.truncate
+            n.to_i
           end
         end
 
-        # Properly encodes dynamic-sized arrays.
-        def array(type, values)
-          values.map { |value| type(type, value) }.join.b
-        end
-
-        # Properly encodes fixed-size arrays.
-        def fixed_array(type, values, size)
-          raise ArgumentError, "Array size does not match" unless values.size == size
-          array(type, values)
-        end
-
-        # The ABI encoder needs to be able to determine between a hex `"123"`
-        # and a binary `"123"` string.
-        def handle_hex_string(val, len)
-          if val.bytesize == len
-
-            # A `bytesN` or `hashN` value of exactly `len` bytes (`N` or `N / 8`)
-            # is binary, even if it starts with `0x`. Its hex form is `2 * len`
-            # or `2 + 2 * len` characters long; shorter hex that happens to be
-            # `len` characters long is read as binary, too.
-            val.b
-          elsif Util.prefixed? val or
-                (len === val.size / 2 and Util.hex? val)
-
-            # There is no way telling whether a string is hex or binary with certainty
-            # in Ruby. Therefore, we assume a `0x` prefix to indicate a hex string.
-            # Additionally, if the string size is exactly the double of the expected
-            # binary size, we can assume a hex value.
-            Util.hex_to_bin val
-          else
-
-            # Everything else will be assumed binary or raw string.
-            val.b
+        # Coerces numeric strings, keeping fractional decimals as BigDecimal.
+        #
+        # @param value [Numeric, String] the value to coerce.
+        # @return [Numeric, String] the coerced value.
+        def coerce_number(value)
+          return value if value.is_a? Numeric
+          if value.is_a?(String)
+            stripped = value.strip
+            return stripped.to_i(16) if stripped.match?(/\A-?0[xX][0-9a-fA-F]+\z/)
+            return stripped.to_i if stripped.match?(/\A-?\d+\z/)
+            return BigDecimal(stripped) if stripped.match?(/\A-?\d+(\.\d+)?\z/)
           end
+          value
         end
       end
     end

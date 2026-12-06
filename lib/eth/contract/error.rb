@@ -54,7 +54,7 @@ module Eth
     # @param data [String] the hex-encoded revert data including selector.
     # @return [Array] decoded error arguments.
     def decode(data)
-      types = inputs.map(&:type)
+      types = inputs.map(&:parsed_type)
       payload = "0x" + data[10..]
       Eth::Abi.decode(types, payload)
     end

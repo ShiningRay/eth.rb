@@ -44,17 +44,18 @@ module Eth
         "#{name}(#{types.join(",")})"
       end
 
-      # Gets the input type for events.
+      # Gets the canonical input type for events, expanding tuple types
+      # (including tuple arrays) recursively.
       #
       # @param input [Hash] events input.
-      # @return [String] input type.
+      # @return [String] canonical input type.
       def type(input)
-        if input["type"] == "tuple"
-          "(#{input["components"].map { |c| type(c) }.join(",")})"
-        elsif input["type"] == "enum"
-          "uint8"
+        return "uint8" if input["type"] == "enum"
+
+        if input.key?("components") && !input["components"].nil?
+          Type.parse(input["type"], input["components"]).to_s
         else
-          input["type"]
+          Type.parse(input["type"]).to_s
         end
       end
 
@@ -130,43 +131,71 @@ module Eth
       def decode_log(inputs, data, topics, anonymous = false)
         topic_inputs, data_inputs = inputs.partition { |i| i["indexed"] }
 
-        topic_types = topic_inputs.map do |i|
-          if i["type"] == "tuple"
-            Type.parse(i["type"], i["components"], i["name"])
-          else
-            i["type"]
-          end
-        end
-        data_types = data_inputs.map do |i|
-          if i["type"] == "tuple"
-            Type.parse(i["type"], i["components"], i["name"])
-          else
-            i["type"]
-          end
-        end
+        topic_types = topic_inputs.map { |i| parse_input_type(i) }
+        data_types = data_inputs.map { |i| parse_input_type(i) }
+
         # If event is anonymous, all topics are arguments. Otherwise, the first
         # topic will be the event signature.
-        if anonymous == false
-          topics = topics[1..-1]
-        end
+        topics = topics[1..-1] if anonymous == false
+        topics ||= []
+        raise DecodingError, "Not enough topics for event" if topics.size < topic_inputs.size
 
-        decoded_topics = topics.map.with_index { |t, i| Abi.decode([topic_types[i]], t)[0] }
+        # indexed dynamic values are stored as the keccak hash of their
+        # encoding, so only the digest is available in the topic
+        decoded_topics = topic_inputs.each_with_index.map do |input, i|
+          if indexed_dynamic?(input)
+            topics[i]
+          else
+            Abi.decode([topic_types[i]], topics[i])[0]
+          end
+        end
         decoded_data = Abi.decode(data_types, data)
 
         args = []
         kwargs = {}
+        topic_index = 0
+        data_index = 0
 
         inputs.each_with_index do |input, index|
-          if input["indexed"]
-            value = decoded_topics[topic_inputs.index(input)]
-          else
-            value = decoded_data[data_inputs.index(input)]
-          end
+          value =
+            if input["indexed"]
+              decoded_topics[topic_index]
+            else
+              decoded_data[data_index]
+            end
+          topic_index += 1 if input["indexed"]
+          data_index += 1 unless input["indexed"]
           args[index] = value
           kwargs[input["name"].to_sym] = value
         end
 
         return args, kwargs
+      end
+
+      private
+
+      # Parses an event input into an ABI type, expanding tuple components and
+      # array dimensions from the JSON ABI.
+      #
+      # @param input [Hash] event input.
+      # @return [Eth::Abi::Type] parsed type.
+      def parse_input_type(input)
+        if input.key?("components") && !input["components"].nil?
+          Type.parse(input["type"], input["components"], input["name"])
+        else
+          Type.parse(input["type"])
+        end
+      end
+
+      # Tells whether an indexed input is stored as a hash rather than its
+      # ABI word encoding.
+      #
+      # @param input [Hash] event input.
+      # @return [Boolean] true for indexed dynamic types.
+      def indexed_dynamic?(input)
+        type = parse_input_type(input)
+        type.base_type == "string" || type.base_type == "bytes" && type.sub_type.empty? ||
+          type.base_type == "tuple" || !type.dimensions.empty?
       end
     end
   end

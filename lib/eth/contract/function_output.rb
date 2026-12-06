@@ -30,11 +30,10 @@ module Eth
       @name = data["name"]
     end
 
-    # Returns complete types with subtypes, e.g., `uint256`.
+    # Returns the canonical type string with subtype and dimensions, e.g.,
+    # `uint256`, `uint256[]`, or `(uint256,string)[]` for tuples.
     def type
-      @type.base_type +
-        @type.sub_type +
-        @type.dimensions.map { |dimension| "[#{dimension > 0 ? dimension : ""}]" }.join("")
+      @type.to_s
     end
 
     # Returns parsed types.

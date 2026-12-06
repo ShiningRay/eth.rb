@@ -488,7 +488,7 @@ module Eth
 
     # Encodes constructor params
     def encode_constructor_params(contract, args)
-      types = contract.constructor_inputs.map { |input| input.type }
+      types = contract.constructor_inputs.map { |input| input.parsed_type }
       Util.bin_to_hex(Eth::Abi.encode(types, args))
     end
 
